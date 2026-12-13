@@ -1229,10 +1229,11 @@ mod tests {
         let key = "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK";
         // Other subcommands keep the non-interactive behaviour...
         let base = client.base_command();
-        assert!(base
-            .as_std()
-            .get_envs()
-            .any(|(k, v)| k == key && v.is_some()));
+        assert!(
+            base.as_std()
+                .get_envs()
+                .any(|(k, v)| k == key && v.is_some())
+        );
         // ...but a backup must not auto-accept a planted unencrypted repo, and
         // the variable is cleared even if the parent process sets it.
         let create = client.create_command(&profile, "a", None, None);
