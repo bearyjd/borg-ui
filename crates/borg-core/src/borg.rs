@@ -409,19 +409,24 @@ impl BorgClient {
         })?
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create(
+    /// Build the `borg create` command. Unlike the other subcommands it must
+    /// not auto-accept a never-seen unencrypted repository: an automatic backup
+    /// pointed at a planted `--encryption none` repo (a swapped removable
+    /// drive, a replaced server-side repo) would otherwise write every source
+    /// file there in plaintext. Without the variable borg refuses (and with
+    /// stdin closed it aborts rather than hangs), so a repository must be
+    /// known to this machine (created or opened here) before it is backed up to.
+    fn create_command(
         &self,
         profile: &BackupProfile,
         archive_name: &str,
         cwd: Option<&Path>,
         passphrase: Option<&str>,
-        cancel: &CancelToken,
-        on_progress: impl Fn(ProgressEvent) + Send + 'static,
-    ) -> Result<OpOutcome> {
+    ) -> Command {
         let archive = format!("{}::{}", profile.repo.location(), archive_name);
 
         let mut cmd = self.base_command_with(passphrase);
+        cmd.env_remove("BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK");
         cmd.args(["create", "--json", "--progress", "--log-json"]);
 
         let compression = profile.compression.to_borg_arg();
@@ -440,7 +445,20 @@ impl BorgClient {
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
+        cmd
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create(
+        &self,
+        profile: &BackupProfile,
+        archive_name: &str,
+        cwd: Option<&Path>,
+        passphrase: Option<&str>,
+        cancel: &CancelToken,
+        on_progress: impl Fn(ProgressEvent) + Send + 'static,
+    ) -> Result<OpOutcome> {
+        let cmd = self.create_command(profile, archive_name, cwd, passphrase);
         self.run_streaming(cmd, "create", cancel, on_progress).await
     }
 
@@ -1195,6 +1213,32 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == "BORG_RELOCATED_REPO_ACCESS_IS_OK");
         assert!(relocated.is_some());
+    }
+
+    #[test]
+    fn create_command_does_not_trust_unknown_unencrypted_repos() {
+        let client = BorgClient::new(PathBuf::from("borg"));
+        let profile = BackupProfile {
+            name: "test".into(),
+            source_paths: vec![],
+            excludes: vec![],
+            compression: crate::config::Compression::default(),
+            repo: test_repo(),
+            upload_limit_kib: None,
+        };
+        let key = "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK";
+        // Other subcommands keep the non-interactive behaviour...
+        let base = client.base_command();
+        assert!(
+            base.as_std()
+                .get_envs()
+                .any(|(k, v)| k == key && v.is_some())
+        );
+        // ...but a backup must not auto-accept a planted unencrypted repo, and
+        // the variable is cleared even if the parent process sets it.
+        let create = client.create_command(&profile, "a", None, None);
+        let entry = create.as_std().get_envs().find(|(k, _)| *k == key);
+        assert!(matches!(entry, Some((_, None))));
     }
 
     #[test]
